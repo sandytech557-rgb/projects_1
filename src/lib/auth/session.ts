@@ -17,19 +17,39 @@ export interface SessionUser {
 
 export function createSession(
   userId: string,
-  meta?: { userAgent?: string | null; ipAddress?: string | null }
+  meta?: {
+    userAgent?: string | null;
+    ipAddress?: string | null;
+    phone?: string;
+    fullName?: string | null;
+    role?: 'passenger' | 'admin';
+  }
 ): { rawToken: string; expiresAt: string } {
   const db = getDb();
-  const rawToken = generateSecureToken(32);
-  const tokenHash = sha256(rawToken);
+  const sessionId = crypto.randomUUID();
   const now = new Date();
   const expiresAt = new Date(now.getTime() + SESSION_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+
+  const secret = process.env.SESSION_SECRET || 'dev-session-secret-change-in-prod';
+  const payload = Buffer.from(
+    JSON.stringify({
+      id: userId,
+      phone: meta?.phone || '',
+      fullName: meta?.fullName ?? null,
+      role: meta?.role || 'passenger',
+      sessionId,
+      exp: new Date(expiresAt).getTime(),
+    })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const rawToken = `${payload}.${sig}`;
+  const tokenHash = sha256(rawToken);
 
   db.prepare(
     `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(
-    crypto.randomUUID(),
+    sessionId,
     userId,
     tokenHash,
     meta?.userAgent ?? null,
@@ -64,16 +84,48 @@ export function getSessionUserFromToken(rawToken: string | undefined | null): Se
       }
     | undefined;
 
-  if (!row || row.revoked_at) return null;
-  if (new Date(row.expires_at).getTime() <= Date.now()) return null;
+  if (row) {
+    if (row.revoked_at) return null;
+    if (new Date(row.expires_at).getTime() <= Date.now()) return null;
+    return {
+      id: row.id,
+      phone: row.phone,
+      fullName: row.full_name,
+      role: row.role,
+      sessionId: row.session_id,
+    };
+  }
 
-  return {
-    id: row.id,
-    phone: row.phone,
-    fullName: row.full_name,
-    role: row.role,
-    sessionId: row.session_id,
-  };
+  // Stateless HMAC fallback for serverless containers (e.g. Vercel)
+  const parts = rawToken.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const secret = process.env.SESSION_SECRET || 'dev-session-secret-change-in-prod';
+  const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+  const a = Buffer.from(sig, 'hex');
+  const b = Buffer.from(expectedSig, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      id: string;
+      phone: string;
+      fullName: string | null;
+      role: 'passenger' | 'admin';
+      sessionId: string;
+      exp: number;
+    };
+    if (!parsed.id || parsed.exp <= Date.now()) return null;
+    return {
+      id: parsed.id,
+      phone: parsed.phone,
+      fullName: parsed.fullName,
+      role: parsed.role,
+      sessionId: parsed.sessionId,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function getSessionUser(): Promise<SessionUser | null> {

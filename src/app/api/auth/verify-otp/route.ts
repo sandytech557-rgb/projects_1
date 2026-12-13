@@ -84,6 +84,9 @@ export async function POST(req: NextRequest) {
     const { rawToken, expiresAt } = createSession(user.id, {
       userAgent: req.headers.get('user-agent'),
       ipAddress,
+      phone: user.phone,
+      fullName: user.full_name,
+      role: user.role,
     });
 
     logAuditEvent({
