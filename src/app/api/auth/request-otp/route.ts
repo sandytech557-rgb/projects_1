@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { requestOtpChallenge } from '@/lib/auth/otp';
+import { normalizeIndianPhone, requestOtpChallenge } from '@/lib/auth/otp';
 import { getClientIp, verifyCsrfOrigin } from '@/lib/auth/session';
+import { hashOtp } from '@/lib/security/crypto';
 
 const RequestOtpSchema = z.object({
   phone: z.string().min(10).max(15),
@@ -33,11 +35,33 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       ok: true,
       expiresInSeconds: result.expiresInSeconds,
       ...(result.demoOtp ? { demoOtp: result.demoOtp } : {}),
     });
+
+    // Stateless signed OTP token cookie for serverless environments (e.g. Vercel)
+    const normalized = normalizeIndianPhone(parsed.data.phone);
+    if (normalized) {
+      const secret = process.env.OTP_HMAC_SECRET || 'dev-otp-hmac-secret-change-in-prod';
+      const payload = Buffer.from(
+        JSON.stringify({
+          phone: normalized,
+          expiresAt: Date.now() + 5 * 60 * 1000,
+        })
+      ).toString('base64url');
+      const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+      res.cookies.set('railseat_otp_ctx', `${payload}.${sig}`, {
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: process.env.NODE_ENV === 'production',
+        path: '/',
+        maxAge: 300,
+      });
+    }
+
+    return res;
   } catch {
     return NextResponse.json({ error: 'Unable to process OTP request' }, { status: 500 });
   }
