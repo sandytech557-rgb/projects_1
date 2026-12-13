@@ -9,7 +9,10 @@ export function getDb(): Database.Database {
     return dbInstance;
   }
 
-  const dbPath = process.env.DATABASE_PATH || path.join(process.cwd(), 'data', 'railseat.db');
+  const defaultDbPath = process.env.VERCEL
+    ? '/tmp/railseat.db'
+    : path.join(process.cwd(), 'data', 'railseat.db');
+  const dbPath = process.env.DATABASE_PATH || defaultDbPath;
   const dir = path.dirname(dbPath);
   if (dbPath !== ':memory:' && !fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
