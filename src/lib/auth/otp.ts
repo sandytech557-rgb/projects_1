@@ -25,6 +25,7 @@ export interface RequestOtpResult {
   retryAfterSeconds?: number;
   expiresInSeconds?: number;
   demoOtp?: string;
+  otpHash?: string;
 }
 
 export function requestOtpChallenge(params: {
@@ -91,6 +92,7 @@ export function requestOtpChallenge(params: {
   }
 
   const otp = crypto.randomInt(100000, 999999).toString();
+  const otpHashValue = hashOtp(normalized, otp);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + OTP_EXPIRY_MINUTES * 60 * 1000).toISOString();
   const resendAvailableAt = new Date(now.getTime() + RESEND_COOLDOWN_SECONDS * 1000).toISOString();
@@ -102,7 +104,7 @@ export function requestOtpChallenge(params: {
   ).run(
     crypto.randomUUID(),
     normalized,
-    hashOtp(normalized, otp),
+    otpHashValue,
     params.purpose,
     MAX_OTP_ATTEMPTS,
     expiresAt,
@@ -126,6 +128,7 @@ export function requestOtpChallenge(params: {
   return {
     ok: true,
     expiresInSeconds: OTP_EXPIRY_MINUTES * 60,
+    otpHash: otpHashValue,
     ...(isDemoSms && process.env.NODE_ENV !== 'production' ? { demoOtp: otp } : {}),
   };
 }

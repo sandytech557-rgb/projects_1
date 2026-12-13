@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { verifyOtpChallenge } from '@/lib/auth/otp';
+import { normalizeIndianPhone, verifyOtpChallenge } from '@/lib/auth/otp';
 import {
   createSession,
   getClientIp,
@@ -10,6 +10,7 @@ import {
 } from '@/lib/auth/session';
 import { getDb } from '@/lib/db';
 import { logAuditEvent } from '@/lib/security/audit';
+import { verifyOtpHash } from '@/lib/security/crypto';
 
 const VerifyOtpSchema = z.object({
   phone: z.string().min(10).max(15),
@@ -31,11 +32,44 @@ export async function POST(req: NextRequest) {
     }
 
     const ipAddress = getClientIp(req);
-    const verification = verifyOtpChallenge({
+    let verification = verifyOtpChallenge({
       phone: parsed.data.phone,
       otp: parsed.data.otp,
       ipAddress,
     });
+
+    // Stateless signed OTP cookie fallback for Vercel serverless containers
+    if (!verification.ok) {
+      const otpCtx = req.cookies.get('railseat_otp_ctx')?.value;
+      const normalized = normalizeIndianPhone(parsed.data.phone);
+      if (otpCtx && normalized) {
+        const [payload, sig] = otpCtx.split('.');
+        if (payload && sig) {
+          const secret = process.env.OTP_HMAC_SECRET || 'dev-otp-hmac-secret-change-in-prod';
+          const expectedSig = crypto.createHmac('sha256', secret).update(payload).digest('hex');
+          const a = Buffer.from(sig, 'hex');
+          const b = Buffer.from(expectedSig, 'hex');
+          if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+            try {
+              const ctx = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+                phone: string;
+                otpHash: string;
+                expiresAt: number;
+              };
+              if (
+                ctx.phone === normalized &&
+                ctx.expiresAt > Date.now() &&
+                verifyOtpHash(normalized, parsed.data.otp.trim(), ctx.otpHash)
+              ) {
+                verification = { ok: true, phone: normalized };
+              }
+            } catch {
+              // ignore malformed cookie
+            }
+          }
+        }
+      }
+    }
 
     if (!verification.ok || !verification.phone) {
       return NextResponse.json({ error: verification.error }, { status: 401 });

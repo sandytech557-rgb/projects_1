@@ -43,11 +43,12 @@ export async function POST(req: NextRequest) {
 
     // Stateless signed OTP token cookie for serverless environments (e.g. Vercel)
     const normalized = normalizeIndianPhone(parsed.data.phone);
-    if (normalized) {
+    if (normalized && result.otpHash) {
       const secret = process.env.OTP_HMAC_SECRET || 'dev-otp-hmac-secret-change-in-prod';
       const payload = Buffer.from(
         JSON.stringify({
           phone: normalized,
+          otpHash: result.otpHash,
           expiresAt: Date.now() + 5 * 60 * 1000,
         })
       ).toString('base64url');
